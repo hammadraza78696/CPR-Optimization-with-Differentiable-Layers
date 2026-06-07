@@ -1,0 +1,69 @@
+# Advanced CPR Optimization Model
+# Author: Hammad Raza
+# Description: Differentiable optimization layer inside a PyTorch pipeline
+# Requires: torch, cvxpy, cvxpylayers, pandas
+
+import torch
+import torch.nn as nn
+import pandas as pd
+import cvxpy as cp
+from cvxpylayers.torch import CvxpyLayer
+
+# --- Step 1: Load dataset ---
+df = pd.read_csv("cpr_dataset.csv")
+
+# Convert relevant columns to tensors
+gross_revenue = torch.tensor(df["Gross_Revenue"].values, dtype=torch.float32)
+avg_funding   = torch.tensor(df["Avg_Funding"].values, dtype=torch.float32)
+deposit_ytd   = torch.tensor(df["Deposit_YTD"].values, dtype=torch.float32)
+nil_ytd       = torch.tensor(df["NIL_YTD"].values, dtype=torch.float32)
+
+n = len(df)
+
+# --- Step 2: Define Optimization Problem ---
+x = cp.Variable(n)  # decision variable: profitability allocation per customer
+alpha = cp.Parameter(4)  # weights
+
+objective = cp.Maximize(
+    alpha[0] * gross_revenue @ x +
+    alpha[1] * avg_funding @ x +
+    alpha[2] * deposit_ytd @ x -
+    alpha[3] * nil_ytd @ x
+)
+
+constraints = [
+    cp.sum(avg_funding @ x) <= 1e7,  # funding limit
+    deposit_ytd >= 0.9 * df["Avg_Deposit_Q2"].values,  # deposit consistency
+    (gross_revenue / (avg_funding + 1e-6)) <= 2.0  # risk exposure
+]
+
+problem = cp.Problem(objective, constraints)
+
+# --- Step 3: Convert to Differentiable Layer ---
+cvxpylayer = CvxpyLayer(problem, parameters=[alpha], variables=[x])
+
+# --- Step 4: Neural Network with Optimization Layer ---
+class CPRNet(nn.Module):
+    def __init__(self):
+        super(CPRNet, self).__init__()
+        self.fc1 = nn.Linear(10, 32)   # example input features
+        self.fc2 = nn.Linear(32, 16)
+        self.fc3 = nn.Linear(16, 4)    # outputs weights alpha
+
+    def forward(self, features):
+        alpha_pred = self.fc3(torch.relu(self.fc2(torch.relu(self.fc1(features)))))
+        x_opt, = cvxpylayer(alpha_pred, solver_args={'max_iters':50000})
+        return x_opt
+
+# --- Step 5: Training Loop (Sketch) ---
+model = CPRNet()
+optimizer = torch.optim.Adam(model.parameters(), lr=0.001)
+
+for epoch in range(10):  # demo loop
+    features = torch.randn(n, 10)  # placeholder features
+    x_opt = model(features)
+    loss = -torch.mean(x_opt)  # maximize profitability
+    optimizer.zero_grad()
+    loss.backward()
+    optimizer.step()
+    print(f"Epoch {epoch}, Loss: {loss.item()}")
